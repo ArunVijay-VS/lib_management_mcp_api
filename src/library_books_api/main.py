@@ -1,17 +1,34 @@
 """Entry point: wires the application together."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from library_books_api.api.routes.books import router as books_router
 from library_books_api.config import Settings
 from library_books_api.correlation import CORRELATION_HEADER, CorrelationMiddleware
 from library_books_api.errors import add_error_handlers
+from library_books_api.repositories.books import BookRepository
+from library_books_api.services.books import BookService
+
+BASE_PATH = "/library/v1"
 
 
 def create_app(settings: Settings) -> FastAPI:
     """Build the application."""
-    app = FastAPI(title="Library Books API", openapi_url=None, redirect_slashes=False)
+    repository = BookRepository(settings.database_path)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        repository.prepare()
+        yield
+
+    app = FastAPI(title="Library Books API", openapi_url=None, redirect_slashes=False, lifespan=lifespan)
+    app.state.book_service = BookService(repository)
+    app.include_router(books_router, prefix=BASE_PATH)
     add_error_handlers(app)
 
     # The last one added runs first, so every response carries the correlation ID.

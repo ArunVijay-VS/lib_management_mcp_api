@@ -81,6 +81,14 @@ class BookRepository:
         with self._transaction("BEGIN") as connection:
             return self._read(connection, book_id)
 
+    def find_by_isbn(self, isbn_form: str) -> int | None:
+        """Return the bookId of the book with this 13-digit ISBN, or None."""
+        with self._transaction("BEGIN") as connection:
+            row = connection.execute(
+                "SELECT bookId FROM books WHERE isbnForComparison = ?", (isbn_form,)
+            ).fetchone()
+        return row["bookId"] if row else None
+
     def update(self, book_id: int, details: BookRequest) -> Book | None:
         """Replace a book's details and return the previous ones, or None if it is not recorded."""
         with self._save() as connection:
