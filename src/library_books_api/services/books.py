@@ -24,6 +24,13 @@ class BookService:
         except DuplicateIsbnError as error:
             raise LibraryError(ErrorCode.DUPLICATE_ISBN) from error
 
+    def get(self, book_id: int) -> Book:
+        """Return a recorded book, or refuse."""
+        book = self._repository.get(book_id)
+        if book is None:
+            raise LibraryError(ErrorCode.BOOK_NOT_RECORDED)
+        return book
+
     def _accept(self, sent: Mapping[str, object]) -> BookRequest:
         checked = check_details(sent)
         problems = list(checked.problems)

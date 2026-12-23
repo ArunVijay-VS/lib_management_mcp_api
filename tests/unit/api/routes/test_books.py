@@ -89,3 +89,30 @@ class TestB05AddBook:
         ]
         assert repository.get(added.json()["bookId"]) is not None
         assert repository.get(2) is None
+
+
+class TestB06GetBook:
+    def test_recorded_book_is_returned_with_its_details(
+        self, client: TestClient, book_1: dict[str, Any]
+    ) -> None:
+        client.post(BOOKS, json=book_1)
+
+        response = client.get(f"{BOOKS}/1")
+
+        assert response.status_code == 200
+        assert response.json() == {"bookId": 1, **book_1}
+
+    @pytest.mark.parametrize(
+        "book_id", ["2", "abc", "0", "-1", "1.0", "1_0", "%201", "٢", "9223372036854775808", "9" * 5000]
+    )
+    def test_anything_else_is_not_recorded(
+        self, book_id: str, client: TestClient, book_1: dict[str, Any]
+    ) -> None:
+        client.post(BOOKS, json=book_1)
+
+        response = client.get(f"{BOOKS}/{book_id}")
+
+        assert response.status_code == 404
+        assert response.json()["problems"] == [
+            {"code": "LIB-4041", "message": "This book is not recorded", "fieldName": None}
+        ]
