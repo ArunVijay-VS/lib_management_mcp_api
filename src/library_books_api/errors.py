@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from library_books_api.correlation import correlation_id
 from library_books_api.schemas.books import ErrorCode, ErrorResponse, FieldName, ProblemDetail
@@ -52,6 +53,15 @@ class LibraryError(Exception):
         self.status = statuses.pop() if len(statuses) == 1 else 400
 
 
+class BooksUnavailableError(LibraryError):
+    """The database can't be reached, or didn't answer in time."""
+
+    def __init__(self, cause: str, duration_ms: int) -> None:
+        super().__init__(ErrorCode.BOOKS_UNAVAILABLE)
+        self.cause = cause
+        self.duration_ms = duration_ms
+
+
 def error_reply(error: LibraryError) -> JSONResponse:
     """Build the reply for an error, in the contract's one error shape."""
     body = ErrorResponse(
@@ -63,6 +73,32 @@ def error_reply(error: LibraryError) -> JSONResponse:
         occurred_at=datetime.now(UTC),
     )
     return JSONResponse(body.model_dump(mode="json", by_alias=True), status_code=error.status)
+
+
+class UnexpectedFailureMiddleware:
+    """Answers any other exception with LIB-5001, without its cause.
+
+    It is a middleware because the framework answers these outside every other middleware, where the
+    correlation ID and the browser's permission would be missing.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        has_started = False
+
+        async def send_and_note(message: Message) -> None:
+            nonlocal has_started
+            has_started = True
+            await send(message)
+
+        try:
+            await self._app(scope, receive, send_and_note)
+        except Exception:
+            if scope["type"] != "http" or has_started:
+                raise
+            await error_reply(LibraryError(ErrorCode.UNEXPECTED_FAILURE))(scope, receive, send)
 
 
 def add_error_handlers(app: FastAPI) -> None:

@@ -1,15 +1,20 @@
 """Tests of the book operations."""
 
+import sqlite3
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from threading import Barrier
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx import Response
 
+from library_books_api.config import Settings
 from library_books_api.repositories.books import BookRepository
+from library_books_api.services.books import BookService
 
 BOOKS = "/library/v1/books"
 
@@ -319,3 +324,176 @@ class TestB08UpdateBook:
         assert opened.json()["problems"] == updated.json()["problems"] == NOT_RECORDED
         assert saved(repository, 3) is None
         assert saved(repository, 1) == {"bookId": 1, **book_1}
+
+
+UNREADABLE = [{"code": "LIB-4000", "message": "The request can't be read", "fieldName": None}]
+UNAVAILABLE = [{"code": "LIB-5031", "message": "Book records are unavailable. Try again", "fieldName": None}]
+FAILED = [{"code": "LIB-5001", "message": "Something went wrong. Try again", "fieldName": None}]
+JSON = {"Content-Type": "application/json"}
+VALID_BODY = (
+    '{"title": "New title", "author": "A", "isbn": "978-0-14-044913-6", "category": "Other", '
+    '"numberOfCopies": 1}'
+)
+
+
+def every_operation(client: TestClient, details: dict[str, Any]) -> list[Response]:
+    return [
+        client.get(BOOKS),
+        client.get(BOOKS, params={"searchText": "physics", "category": "Science"}),
+        client.get(f"{BOOKS}/1"),
+        client.post(BOOKS, json={**details, "isbn": NEW_ISBN}),
+        client.put(f"{BOOKS}/1", json={**details, "title": "Changed"}),
+    ]
+
+
+class TestB09UnreadableRequests:
+    @pytest.mark.parametrize(
+        ("body", "headers"),
+        [
+            ('{"title": ', JSON),
+            ("", JSON),
+            ("[]", JSON),
+            ("null", JSON),
+            (VALID_BODY.replace("1}", "NaN}"), JSON),
+            (VALID_BODY.replace("1}", "1e99999999999999999999}"), JSON),
+            (VALID_BODY.replace("New title", "\\ud800"), JSON),
+            (VALID_BODY.encode("utf-16"), JSON),
+            ("[" * 100000, JSON),
+            (VALID_BODY.replace("1}", '1, "colour": "red"}'), JSON),
+            (VALID_BODY.replace('"A"', "7"), JSON),
+            (VALID_BODY, {"Content-Type": "text/plain"}),
+            (VALID_BODY, {"Content-Type": "application/json-patch+json"}),
+            (VALID_BODY, {}),
+        ],
+        ids=lambda value: str(value)[:30],
+    )
+    def test_body_that_cannot_be_read_changes_nothing(
+        self,
+        body: str | bytes,
+        headers: dict[str, str],
+        client: TestClient,
+        repository: BookRepository,
+        book_1: dict[str, Any],
+    ) -> None:
+        client.post(BOOKS, json=book_1)
+
+        for response in (
+            client.post(BOOKS, content=body, headers=headers),
+            client.put(f"{BOOKS}/1", content=body, headers=headers),
+        ):
+            assert response.status_code == 400
+            assert response.json()["problems"] == UNREADABLE
+
+        assert saved(repository, 1) == {"bookId": 1, **book_1}
+        assert saved(repository, 2) is None
+
+    @pytest.mark.parametrize("content_type", ["application/json; charset=utf-8", "Application/JSON"])
+    def test_json_content_type_can_be_written_in_other_ways(
+        self, content_type: str, client: TestClient
+    ) -> None:
+        response = client.post(BOOKS, content=VALID_BODY, headers={"Content-Type": content_type})
+
+        assert response.status_code == 201
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "pageNumber=0",
+            "pageNumber=-1",
+            "pageNumber=abc",
+            "pageNumber=1.0",
+            "pageNumber=1_0",
+            "pageNumber=",
+            "category=Sci-Fi",
+            "category=",
+            "colour=red",
+            "searchtext=physics",
+        ],
+    )
+    def test_address_that_is_not_accepted(self, query: str, client: TestClient) -> None:
+        response = client.get(f"{BOOKS}?{query}")
+
+        assert response.status_code == 400
+        assert response.json()["problems"] == UNREADABLE
+
+    @pytest.mark.parametrize("path", [f"{BOOKS}/1", BOOKS])
+    def test_there_is_no_delete_operation(self, path: str, client: TestClient) -> None:
+        response = client.delete(path)
+
+        assert response.status_code == 400
+        assert response.json()["problems"] == UNREADABLE
+
+
+class TestB09Failures:
+    @pytest.fixture(autouse=True)
+    def one_book(self, client: TestClient, book_1: dict[str, Any]) -> None:
+        client.post(BOOKS, json=book_1)
+
+    def test_database_that_cannot_be_reached(
+        self, client: TestClient, settings: Settings, repository: BookRepository, book_1: dict[str, Any]
+    ) -> None:
+        moved = settings.database_path.with_suffix(".moved")
+        settings.database_path.rename(moved)
+
+        responses = every_operation(client, book_1)
+
+        assert [response.status_code for response in responses] == [503] * 5
+        assert all(response.json()["problems"] == UNAVAILABLE for response in responses)
+        assert not settings.database_path.exists()
+        moved.rename(settings.database_path)
+        assert saved(repository, 1) == {"bookId": 1, **book_1}
+        assert saved(repository, 2) is None
+
+    def test_file_that_is_not_a_database(
+        self, client: TestClient, settings: Settings, book_1: dict[str, Any]
+    ) -> None:
+        settings.database_path.write_bytes(b"not a database" * 100)
+
+        assert [response.status_code for response in every_operation(client, book_1)] == [503] * 5
+
+    def test_database_held_by_another_save(
+        self, app: FastAPI, client: TestClient, settings: Settings, book_1: dict[str, Any]
+    ) -> None:
+        # The real wait is 5 seconds (see BUSY_SECONDS); a short one keeps the test quick.
+        app.state.book_service = BookService(BookRepository(settings.database_path, busy_seconds=0.05))
+        with closing(sqlite3.connect(settings.database_path, autocommit=True)) as other_save:
+            other_save.execute("BEGIN IMMEDIATE")
+            response = client.post(BOOKS, json={**book_1, "isbn": NEW_ISBN})
+            other_save.execute("ROLLBACK")
+
+        assert response.status_code == 503
+        assert response.json()["problems"] == UNAVAILABLE
+        assert client.get(BOOKS).json()["totalMatchingBooks"] == 1
+
+    def test_unexpected_failure_never_shows_its_cause(
+        self,
+        client: TestClient,
+        repository: BookRepository,
+        book_1: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def fail(*_: object, **__: object) -> None:
+            raise RuntimeError("the cause")
+
+        with monkeypatch.context() as broken:
+            for operation in ("add", "get", "search", "update"):
+                broken.setattr(BookRepository, operation, fail)
+            responses = every_operation(client, book_1)
+
+        for response in responses:
+            assert response.status_code == 500
+            assert response.json()["problems"] == FAILED
+            assert response.json()["correlationId"] == response.headers["X-Correlation-ID"]
+            assert "cause" not in response.text
+        assert saved(repository, 1) == {"bookId": 1, **book_1}
+        assert saved(repository, 2) is None
+
+    def test_book_screens_can_read_an_unexpected_failure(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(BookRepository, "search", None)
+
+        response = client.get(BOOKS, headers={"Origin": "http://127.0.0.1:5173"})
+
+        assert response.status_code == 500
+        assert response.headers["Access-Control-Allow-Origin"] == "http://127.0.0.1:5173"

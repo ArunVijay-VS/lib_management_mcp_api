@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from library_books_api.api.routes.books import router as books_router
 from library_books_api.config import Settings
 from library_books_api.correlation import CORRELATION_HEADER, CorrelationMiddleware
-from library_books_api.errors import add_error_handlers
+from library_books_api.errors import UnexpectedFailureMiddleware, add_error_handlers
 from library_books_api.repositories.books import BookRepository
 from library_books_api.services.books import BookService
 
@@ -32,6 +32,7 @@ def create_app(settings: Settings) -> FastAPI:
     add_error_handlers(app)
 
     # The last one added runs first, so every response carries the correlation ID.
+    app.add_middleware(UnexpectedFailureMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[settings.allowed_origin],

@@ -2,10 +2,12 @@
 
 import sqlite3
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 
+from library_books_api.errors import BooksUnavailableError
 from library_books_api.schemas.books import MAX_COPIES, MAX_TEXT_LENGTH, Book, BookCategory, BookRequest
 from library_books_api.services.isbn import comparison_form, without_separators
 
@@ -138,15 +140,22 @@ class BookRepository:
     def _transaction(self, begin: str, mode: str = "rw") -> Iterator[sqlite3.Connection]:
         # Mode "rw" never creates the file: a lost database is reported, not replaced by an empty one.
         uri = f"{self._path.resolve().as_uri()}?mode={mode}"
-        connection = sqlite3.connect(uri, uri=True, timeout=self._busy_seconds, autocommit=True)
+        started_at = perf_counter()
         try:
-            connection.row_factory = sqlite3.Row
-            connection.execute(begin)
-            yield connection
-            connection.execute("COMMIT")
-        finally:
             # Closing without a commit undoes everything in the transaction.
-            connection.close()
+            with closing(
+                sqlite3.connect(uri, uri=True, timeout=self._busy_seconds, autocommit=True)
+            ) as connection:
+                connection.row_factory = sqlite3.Row
+                connection.execute(begin)
+                yield connection
+                connection.execute("COMMIT")
+        except sqlite3.DatabaseError as error:
+            # The other kinds of DatabaseError are a refused row or a mistake in this code.
+            if type(error) not in (sqlite3.OperationalError, sqlite3.DatabaseError):
+                raise
+            duration_ms = round((perf_counter() - started_at) * 1000)
+            raise BooksUnavailableError(str(error), duration_ms) from error
 
     @staticmethod
     def _read(connection: sqlite3.Connection, book_id: int) -> Book | None:
