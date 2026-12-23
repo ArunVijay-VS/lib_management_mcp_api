@@ -11,6 +11,7 @@ from library_books_api.api.routes.books import router as books_router
 from library_books_api.config import Settings
 from library_books_api.correlation import CORRELATION_HEADER, CorrelationMiddleware
 from library_books_api.errors import UnexpectedFailureMiddleware, add_error_handlers
+from library_books_api.logs import RequestLogMiddleware, open_log
 from library_books_api.repositories.books import BookRepository
 from library_books_api.services.books import BookService
 
@@ -23,8 +24,9 @@ def create_app(settings: Settings) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        repository.prepare()
-        yield
+        with open_log(settings.log_path):
+            repository.prepare()
+            yield
 
     app = FastAPI(title="Library Books API", openapi_url=None, redirect_slashes=False, lifespan=lifespan)
     app.state.book_service = BookService(repository)
@@ -39,6 +41,7 @@ def create_app(settings: Settings) -> FastAPI:
         allow_methods=["GET", "POST", "PUT"],
         allow_headers=["Content-Type", CORRELATION_HEADER],
     )
+    app.add_middleware(RequestLogMiddleware)
     app.add_middleware(CorrelationMiddleware)
     return app
 

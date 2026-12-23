@@ -1,7 +1,9 @@
 """The error catalog, the error that code raises, and the one error reply."""
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from traceback import format_tb
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -10,6 +12,7 @@ from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from library_books_api.correlation import correlation_id
+from library_books_api.logs import log_event
 from library_books_api.schemas.books import ErrorCode, ErrorResponse, FieldName, ProblemDetail
 
 
@@ -75,6 +78,27 @@ def error_reply(error: LibraryError) -> JSONResponse:
     return JSONResponse(body.model_dump(mode="json", by_alias=True), status_code=error.status)
 
 
+def _log_library_error(error: LibraryError) -> None:
+    if isinstance(error, BooksUnavailableError):
+        log_event(
+            logging.ERROR,
+            "Database unavailable",
+            status_code=error.status,
+            code=ErrorCode.BOOKS_UNAVAILABLE,
+            cause=error.cause,
+            databaseDurationMs=error.duration_ms,
+        )
+        return
+    for code in error.codes:
+        log_event(
+            logging.WARNING,
+            CATALOG[code].message,
+            status_code=error.status,
+            code=code,
+            fieldName=CATALOG[code].field_name,
+        )
+
+
 class UnexpectedFailureMiddleware:
     """Answers any other exception with LIB-5001, without its cause.
 
@@ -95,10 +119,20 @@ class UnexpectedFailureMiddleware:
 
         try:
             await self._app(scope, receive, send_and_note)
-        except Exception:
+        except Exception as error:
             if scope["type"] != "http" or has_started:
                 raise
-            await error_reply(LibraryError(ErrorCode.UNEXPECTED_FAILURE))(scope, receive, send)
+            failure = LibraryError(ErrorCode.UNEXPECTED_FAILURE)
+            # The exception's own message is left out: it could quote what was typed.
+            log_event(
+                logging.ERROR,
+                "Unexpected failure",
+                status_code=failure.status,
+                code=ErrorCode.UNEXPECTED_FAILURE,
+                exceptionType=type(error).__name__,
+                stackTrace="".join(format_tb(error.__traceback__)),
+            )
+            await error_reply(failure)(scope, receive, send)
 
 
 def add_error_handlers(app: FastAPI) -> None:
@@ -106,9 +140,12 @@ def add_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(LibraryError)
     async def reply_to_library_error(_: Request, error: LibraryError) -> JSONResponse:
+        _log_library_error(error)
         return error_reply(error)
 
     @app.exception_handler(HTTPException)
     @app.exception_handler(RequestValidationError)
     async def reply_to_framework_error(_: Request, __: Exception) -> JSONResponse:
-        return error_reply(LibraryError(ErrorCode.UNREADABLE_REQUEST))
+        refusal = LibraryError(ErrorCode.UNREADABLE_REQUEST)
+        _log_library_error(refusal)
+        return error_reply(refusal)

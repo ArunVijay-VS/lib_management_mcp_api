@@ -24,6 +24,7 @@ def settings(tmp_path: Path) -> Settings:
         port=8000,
         allowed_origin="http://127.0.0.1:5173",
         database_path=tmp_path / "data" / "books.db",
+        log_path=tmp_path / "logs" / "api.log",
     )
 
 

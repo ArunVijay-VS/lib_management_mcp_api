@@ -1,9 +1,11 @@
 """The rules for adding, updating, finding and reading books."""
 
-from collections.abc import Mapping
+import logging
+from collections.abc import Iterable, Mapping
 from math import ceil
 
 from library_books_api.errors import CATALOG, LibraryError
+from library_books_api.logs import log_event
 from library_books_api.repositories.books import BookRepository, DuplicateIsbnError
 from library_books_api.schemas.books import (
     MAX_BOOKS_ON_PAGE,
@@ -28,9 +30,11 @@ class BookService:
         """Save a new book, or refuse it and name every problem."""
         details = self._accept(sent)
         try:
-            return self._repository.add(details)
+            book = self._repository.add(details)
         except DuplicateIsbnError as error:
             raise LibraryError(ErrorCode.DUPLICATE_ISBN) from error
+        _log_change("Book added", "add", book.book_id, _FIELD_ORDER)
+        return book
 
     def get(self, book_id: int) -> Book:
         """Return a recorded book, or refuse."""
@@ -44,10 +48,12 @@ class BookService:
         self.get(book_id)
         details = self._accept(sent, updated_id=book_id)
         try:
-            self._repository.update(book_id, details)
+            previous = self._repository.update(book_id, details)
         except DuplicateIsbnError as error:
             raise LibraryError(ErrorCode.DUPLICATE_ISBN) from error
-        return Book.model_validate({"book_id": book_id, **details.model_dump()})
+        book = Book.model_validate({"book_id": book_id, **details.model_dump()})
+        _log_change("Book updated", "update", book_id, _changed_fields(previous, book))
+        return book
 
     def search(self, search_text: str, category: BookCategory | None, page_number: int) -> BookListResponse:
         """Return one page of the books that match, in title order."""
@@ -76,3 +82,23 @@ class BookService:
 
 def _field_position(code: ErrorCode) -> int:
     return _FIELD_ORDER.index(CATALOG[code].field_name)
+
+
+def _changed_fields(previous: Book | None, book: Book) -> list[str | None]:
+    return [
+        field.alias
+        for name, field in BookRequest.model_fields.items()
+        if getattr(previous, name, None) != getattr(book, name)
+    ]
+
+
+def _log_change(message: str, action: str, book_id: int, changed_fields: Iterable[str | None]) -> None:
+    log_event(logging.INFO, message, bookId=book_id)
+    log_event(
+        logging.INFO,
+        "Audit",
+        action=action,
+        bookId=book_id,
+        changedFields=list(changed_fields),
+        actor="librarian",
+    )

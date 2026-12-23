@@ -16,3 +16,4 @@ class Settings(BaseSettings):
     port: int = 8000
     allowed_origin: str = "http://127.0.0.1:5173"
     database_path: Path = Path("data/library-books.db")
+    log_path: Path = Path("logs/library-books-api.log")
