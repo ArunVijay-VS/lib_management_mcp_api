@@ -10,6 +10,9 @@ dependencies = [
     "uvicorn",
 ]
 
+[project.scripts]
+library-books-api = "library_books_api.main:run"
+
 [dependency-groups]
 dev = [
     "httpx",
@@ -34,4 +37,5 @@ select = ["B", "E", "F", "I", "N", "SIM", "T20", "UP", "W"]
 
 [tool.mypy]
 strict = true
+plugins = ["pydantic.mypy"]
 files = ["src", "tests"]

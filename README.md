@@ -13,6 +13,15 @@ Needs Python 3.13 or later and [uv](https://docs.astral.sh/uv/).
 uv sync
 ```
 
+### Run
+
+```
+uv run library-books-api
+```
+
+The API is then at `http://127.0.0.1:8000/library/v1`. Press Ctrl+C to stop it. To change a setting, copy
+`.env.example` to `.env` and edit it.
+
 ### Test
 
 ```
