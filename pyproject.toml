@@ -1,0 +1,37 @@
+[project]
+name = "library-books-api"
+version = "0.1.0"
+description = "Lets the librarian add, update, list, search and review book records."
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi",
+    "pydantic-settings",
+    "uvicorn",
+]
+
+[dependency-groups]
+dev = [
+    "httpx",
+    "mypy",
+    "pytest",
+    "ruff",
+]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "N", "SIM", "T20", "UP", "W"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]

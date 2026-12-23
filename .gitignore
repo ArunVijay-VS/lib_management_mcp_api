@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+
+# Tools
+.coverage
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Local configuration and data
+.env
+data/
+logs/
