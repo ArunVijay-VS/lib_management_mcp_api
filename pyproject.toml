@@ -37,5 +37,7 @@ select = ["B", "E", "F", "I", "N", "SIM", "T20", "UP", "W"]
 
 [tool.mypy]
 strict = true
+explicit_package_bases = true
+mypy_path = "src"
 plugins = ["pydantic.mypy"]
 files = ["src", "tests"]
