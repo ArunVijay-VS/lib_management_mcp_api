@@ -116,3 +116,99 @@ class TestB06GetBook:
         assert response.json()["problems"] == [
             {"code": "LIB-4041", "message": "This book is not recorded", "fieldName": None}
         ]
+
+
+def titles(response: Response) -> list[str]:
+    return [book["title"] for book in response.json()["books"]]
+
+
+def totals(response: Response) -> tuple[int, int, int]:
+    body = response.json()
+    return body["pageNumber"], body["totalPages"], body["totalMatchingBooks"]
+
+
+class TestB07SearchBooks:
+    @pytest.fixture(autouse=True)
+    def three_books(
+        self, client: TestClient, book_1: dict[str, Any], book_2: dict[str, Any], book_3: dict[str, Any]
+    ) -> None:
+        for book in (book_1, book_2, book_3):
+            assert client.post(BOOKS, json=book).status_code == 201
+
+    @pytest.mark.parametrize(
+        ("search_text", "category", "expected_ids"),
+        [
+            ("physics", None, [3, 1]),
+            ("AUTHOR 2", None, [2]),
+            ("9780306", None, [1]),
+            ("978 0 14", None, [3]),
+            ("", "History", [3, 2]),
+            ("physics", "History", [3]),
+            ("", None, [3, 1, 2]),
+            ("chemistry", None, []),
+            ("  physics ", None, [3, 1]),
+            ("   ", None, [3, 1, 2]),
+            ("2957x", None, [2]),
+            ("%", None, []),
+            ("_", None, []),
+            ("-", None, []),
+        ],
+    )
+    def test_search(
+        self, search_text: str, category: str | None, expected_ids: list[int], client: TestClient
+    ) -> None:
+        query = {"searchText": search_text} | ({"category": category} if category else {})
+
+        response = client.get(BOOKS, params=query)
+
+        assert response.status_code == 200
+        assert [book["bookId"] for book in response.json()["books"]] == expected_ids
+        assert totals(response) == (1, 1 if expected_ids else 0, len(expected_ids))
+
+    def test_every_detail_is_listed(self, client: TestClient, book_2: dict[str, Any]) -> None:
+        assert client.get(BOOKS, params={"searchText": "world"}).json() == {
+            "books": [{"bookId": 2, **book_2}],
+            "pageNumber": 1,
+            "totalPages": 1,
+            "totalMatchingBooks": 1,
+        }
+
+    def test_added_book_is_in_the_list(self, client: TestClient) -> None:
+        assert titles(client.get(BOOKS)) == ["History of Physics", "Physics Basics", "World History"]
+
+    def test_same_titles_are_in_the_order_they_were_added(
+        self, client: TestClient, book_1: dict[str, Any]
+    ) -> None:
+        client.post(BOOKS, json={**book_1, "title": "PHYSICS BASICS", "isbn": "978-0-00-000002-6"})
+
+        assert [book["bookId"] for book in client.get(BOOKS).json()["books"]] == [3, 1, 4, 2]
+
+
+class TestB07Pages:
+    @pytest.mark.usefixtures("forty_five_books")
+    @pytest.mark.parametrize(
+        ("page_number", "expected"),
+        [
+            (1, [f"Title {number:02d}" for number in range(1, 21)]),
+            (3, [f"Title {number:02d}" for number in range(41, 46)]),
+            (4, []),
+            (2147483647, []),
+        ],
+    )
+    def test_page(self, page_number: int, expected: list[str], client: TestClient) -> None:
+        response = client.get(BOOKS, params={"pageNumber": page_number})
+
+        assert titles(response) == expected
+        assert totals(response) == (page_number, 3, 45)
+
+    @pytest.mark.usefixtures("forty_five_books")
+    def test_first_page_is_returned_when_none_is_given(self, client: TestClient) -> None:
+        assert client.get(BOOKS).json() == client.get(BOOKS, params={"pageNumber": 1}).json()
+
+    def test_no_books_recorded(self, client: TestClient) -> None:
+        assert client.get(BOOKS).json() == {
+            "books": [],
+            "pageNumber": 1,
+            "totalPages": 0,
+            "totalMatchingBooks": 0,
+        }

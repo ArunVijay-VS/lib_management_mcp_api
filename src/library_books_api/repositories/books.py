@@ -30,6 +30,14 @@ CREATE TABLE IF NOT EXISTS books (
 """
 _CREATE_TITLE_INDEX = "CREATE INDEX IF NOT EXISTS booksByTitle ON books (titleForSearch, bookId)"
 _BOOK_COLUMNS = "bookId, title, author, isbn, category, numberOfCopies"
+# instr matches every character literally, so % and _ are not wildcards.
+_MATCHING = """
+WHERE (:text = ''
+       OR instr(titleForSearch, :text) > 0
+       OR instr(authorForSearch, :text) > 0
+       OR (:isbn <> '' AND instr(isbnForSearch, :isbn) > 0))
+  AND (:category IS NULL OR category = :category)
+"""
 _INSERT = """
 INSERT INTO books (title, titleForSearch, author, authorForSearch, isbn, isbnForSearch, isbnForComparison,
                    category, numberOfCopies, updatedAt, createdAt)
@@ -88,6 +96,26 @@ class BookRepository:
                 "SELECT bookId FROM books WHERE isbnForComparison = ?", (isbn_form,)
             ).fetchone()
         return row["bookId"] if row else None
+
+    def search(
+        self, text: str, category: BookCategory | None, limit: int, offset: int
+    ) -> tuple[list[Book], int]:
+        """Return one page of matching books in title order, and how many match in all."""
+        search = {
+            "text": text.casefold(),
+            "isbn": without_separators(text).casefold(),
+            "category": category,
+            "limit": limit,
+            "offset": offset,
+        }
+        with self._transaction("BEGIN") as connection:
+            total: int = connection.execute(f"SELECT count(*) FROM books {_MATCHING}", search).fetchone()[0]
+            rows = connection.execute(
+                f"SELECT {_BOOK_COLUMNS} FROM books {_MATCHING} "
+                "ORDER BY titleForSearch, bookId LIMIT :limit OFFSET :offset",
+                search,
+            ).fetchall()
+        return [Book.model_validate(dict(row)) for row in rows], total
 
     def update(self, book_id: int, details: BookRequest) -> Book | None:
         """Replace a book's details and return the previous ones, or None if it is not recorded."""

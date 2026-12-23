@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 from library_books_api.config import Settings
 from library_books_api.main import create_app
 from library_books_api.repositories.books import BookRepository
+from library_books_api.schemas.books import BookCategory, BookRequest
+from library_books_api.services.isbn import comparison_form
 
 
 @pytest.fixture
@@ -73,3 +75,20 @@ def book_3() -> dict[str, Any]:
         "category": "History",
         "numberOfCopies": 3,
     }
+
+
+@pytest.fixture
+def forty_five_books(client: TestClient, repository: BookRepository) -> None:
+    """Title 01 to Title 45, added in reverse so that the order can't come from when they were added."""
+    for number in range(45, 0, -1):
+        first_twelve = f"978{number:09d}"
+        isbn = next(first_twelve + digit for digit in "0123456789" if comparison_form(first_twelve + digit))
+        repository.add(
+            BookRequest(
+                title=f"Title {number:02d}",
+                author="Author 1",
+                isbn=isbn,
+                category=BookCategory.OTHER,
+                number_of_copies=0,
+            )
+        )

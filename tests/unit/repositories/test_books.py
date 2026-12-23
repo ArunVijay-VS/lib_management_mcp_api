@@ -133,3 +133,27 @@ class TestB03Books:
         assert offered >= {"add", "get", "update"}
         assert not {name for name in offered if "delete" in name or "remove" in name}
         assert "DELETE" not in Path(books.__file__).read_text(encoding="utf-8").upper().split()
+
+
+class TestB07ManyBooks:
+    def test_right_books_are_found_among_10000(self, repository: BookRepository, path: Path) -> None:
+        categories = list(BookCategory)
+        with closing(sqlite3.connect(path)) as connection, connection:
+            connection.executemany(
+                "INSERT INTO books (title, titleForSearch, author, authorForSearch, isbn, isbnForSearch, "
+                "isbnForComparison, category, numberOfCopies, createdAt, updatedAt) "
+                "VALUES (?1, lower(?1), 'Author 1', 'author 1', ?2, ?2, ?2, ?3, 1, '', '')",
+                (
+                    (f"Title {number:05d}", f"{number:013d}", categories[number % 9].value)
+                    for number in range(9999, -1, -1)
+                ),
+            )
+
+        first_page, total = repository.search("", None, limit=20, offset=0)
+        found, matching = repository.search("title 09", BookCategory.FICTION, limit=20, offset=0)
+
+        assert total == 10000
+        assert [book.title for book in first_page] == [f"Title {number:05d}" for number in range(20)]
+        expected = [number for number in range(9000, 10000) if number % 9 == 0]
+        assert matching == len(expected)
+        assert [book.title for book in found] == [f"Title {number:05d}" for number in expected[:20]]

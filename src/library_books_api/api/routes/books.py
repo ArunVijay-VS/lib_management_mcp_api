@@ -5,10 +5,10 @@ import re
 from decimal import Decimal
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from library_books_api.errors import LibraryError
-from library_books_api.schemas.books import Book, BookResponse, ErrorCode
+from library_books_api.schemas.books import Book, BookCategory, BookListResponse, BookResponse, ErrorCode
 from library_books_api.services.books import BookService
 
 MAX_BOOK_ID = 2**63 - 1  # The largest 64-bit number, as in the contract.
@@ -37,6 +37,18 @@ async def _sent_details(request: Request) -> dict[str, Any]:
 type Service = Annotated[BookService, Depends(_book_service)]
 type BookId = Annotated[int, Depends(_book_id)]
 type SentDetails = Annotated[dict[str, Any], Depends(_sent_details)]
+
+
+@router.get("/books")
+def list_books(
+    service: Service,
+    search_text: Annotated[str, Query(alias="searchText")] = "",
+    category: BookCategory | None = None,
+    # Kept as text so that only a plain whole number of 1 or more is accepted, not "1.0" or "1_0".
+    page_number: Annotated[str, Query(alias="pageNumber", pattern="^0*[1-9][0-9]{0,9}$")] = "1",
+) -> BookListResponse:
+    """List and search books."""
+    return service.search(search_text, category, int(page_number))
 
 
 @router.post("/books", status_code=201, response_model=BookResponse)
