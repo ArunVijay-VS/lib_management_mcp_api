@@ -63,3 +63,9 @@ def add_book(sent: SentDetails, service: Service, request: Request, response: Re
 def get_book(book_id: BookId, service: Service) -> Book:
     """Get one book."""
     return service.get(book_id)
+
+
+@router.put("/books/{book_id}", response_model=BookResponse)
+def update_book(book_id: BookId, sent: SentDetails, service: Service) -> Book:
+    """Update a book."""
+    return service.update(book_id, sent)

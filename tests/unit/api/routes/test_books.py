@@ -212,3 +212,110 @@ class TestB07Pages:
             "totalPages": 0,
             "totalMatchingBooks": 0,
         }
+
+
+NEW_ISBN = "978-0-14-044913-6"
+NOT_RECORDED = [{"code": "LIB-4041", "message": "This book is not recorded", "fieldName": None}]
+DUPLICATE = [
+    {"code": "LIB-4091", "message": "A book with this ISBN is already recorded", "fieldName": "isbn"}
+]
+
+
+class TestB08UpdateBook:
+    @pytest.fixture(autouse=True)
+    def two_books(self, client: TestClient, book_1: dict[str, Any], book_2: dict[str, Any]) -> None:
+        for book in (book_1, book_2):
+            assert client.post(BOOKS, json=book).status_code == 201
+
+    @pytest.mark.parametrize("change", [{"title": "Another Title"}, {}])
+    def test_book_with_a_new_isbn_is_added(
+        self, change: dict[str, str], client: TestClient, book_1: dict[str, Any]
+    ) -> None:
+        response = client.post(BOOKS, json={**book_1, **change, "isbn": NEW_ISBN})
+
+        assert response.status_code == 201
+        assert response.json() == {"bookId": 3, **book_1, **change, "isbn": NEW_ISBN}
+
+    @pytest.mark.parametrize("isbn", ["978-0-306-40615-7", "0-306-40615-2"])
+    def test_book_can_keep_its_own_isbn(
+        self, isbn: str, client: TestClient, repository: BookRepository, book_1: dict[str, Any]
+    ) -> None:
+        changed = {**book_1, "title": "Physics Basics 2", "isbn": isbn}
+
+        response = client.put(f"{BOOKS}/1", json=changed)
+
+        assert response.status_code == 200
+        assert response.json() == {"bookId": 1, **changed} == saved(repository, 1)
+
+    @pytest.mark.parametrize("isbn", ["9780306406157", "978 0 306 40615 7", "0-306-40615-2"])
+    def test_adding_a_recorded_isbn_is_refused(
+        self, isbn: str, client: TestClient, repository: BookRepository, book_2: dict[str, Any]
+    ) -> None:
+        response = client.post(BOOKS, json={**book_2, "isbn": isbn})
+
+        assert response.status_code == 409
+        assert response.json()["problems"] == DUPLICATE
+        assert saved(repository, 3) is None
+
+    def test_updating_to_another_books_isbn_is_refused(
+        self, client: TestClient, repository: BookRepository, book_1: dict[str, Any], book_2: dict[str, Any]
+    ) -> None:
+        response = client.put(f"{BOOKS}/2", json={**book_2, "isbn": book_1["isbn"]})
+
+        assert response.status_code == 409
+        assert response.json()["problems"] == DUPLICATE
+        assert saved(repository, 2) == {"bookId": 2, **book_2}
+
+    def test_update_is_refused_when_the_isbn_is_taken_after_the_check(
+        self,
+        client: TestClient,
+        repository: BookRepository,
+        book_1: dict[str, Any],
+        book_2: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(BookRepository, "find_by_isbn", lambda *_: None)
+
+        response = client.put(f"{BOOKS}/2", json={**book_2, "isbn": book_1["isbn"]})
+
+        assert response.status_code == 409
+        assert response.json()["problems"] == DUPLICATE
+        assert saved(repository, 2) == {"bookId": 2, **book_2}
+
+    def test_incomplete_update_is_refused_and_changes_nothing(
+        self, client: TestClient, repository: BookRepository, book_1: dict[str, Any], book_2: dict[str, Any]
+    ) -> None:
+        response = client.put(f"{BOOKS}/2", json={**book_2, "author": " ", "isbn": book_1["isbn"]})
+
+        assert response.status_code == 400
+        assert codes(response) == ["LIB-4003", "LIB-4091"]
+        assert saved(repository, 2) == {"bookId": 2, **book_2}
+
+    def test_book_with_no_copies_left_stays_in_the_list(
+        self, client: TestClient, book_1: dict[str, Any]
+    ) -> None:
+        response = client.put(f"{BOOKS}/1", json={**book_1, "numberOfCopies": 0})
+
+        assert response.status_code == 200
+        assert response.json() == {"bookId": 1, **book_1, "numberOfCopies": 0}
+        assert response.json() in client.get(BOOKS).json()["books"]
+
+    def test_later_save_replaces_the_earlier_one(
+        self, client: TestClient, repository: BookRepository, book_1: dict[str, Any]
+    ) -> None:
+        client.put(f"{BOOKS}/1", json={**book_1, "title": "First save"})
+        client.put(f"{BOOKS}/1", json={**book_1, "numberOfCopies": 7})
+
+        assert saved(repository, 1) == {"bookId": 1, **book_1, "numberOfCopies": 7}
+
+    @pytest.mark.parametrize("book_id", ["3", "abc"])
+    def test_book_that_is_not_recorded_is_refused_before_its_details_are_checked(
+        self, book_id: str, client: TestClient, repository: BookRepository, book_1: dict[str, Any]
+    ) -> None:
+        opened = client.get(f"{BOOKS}/{book_id}")
+        updated = client.put(f"{BOOKS}/{book_id}", json={**book_1, "title": ""})
+
+        assert (opened.status_code, updated.status_code) == (404, 404)
+        assert opened.json()["problems"] == updated.json()["problems"] == NOT_RECORDED
+        assert saved(repository, 3) is None
+        assert saved(repository, 1) == {"bookId": 1, **book_1}

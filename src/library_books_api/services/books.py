@@ -39,6 +39,16 @@ class BookService:
             raise LibraryError(ErrorCode.BOOK_NOT_RECORDED)
         return book
 
+    def update(self, book_id: int, sent: Mapping[str, object]) -> Book:
+        """Replace a recorded book's details, or refuse them and name every problem."""
+        self.get(book_id)
+        details = self._accept(sent, updated_id=book_id)
+        try:
+            self._repository.update(book_id, details)
+        except DuplicateIsbnError as error:
+            raise LibraryError(ErrorCode.DUPLICATE_ISBN) from error
+        return Book.model_validate({"book_id": book_id, **details.model_dump()})
+
     def search(self, search_text: str, category: BookCategory | None, page_number: int) -> BookListResponse:
         """Return one page of the books that match, in title order."""
         books, total = self._repository.search(
@@ -54,10 +64,10 @@ class BookService:
             total_matching_books=total,
         )
 
-    def _accept(self, sent: Mapping[str, object]) -> BookRequest:
+    def _accept(self, sent: Mapping[str, object], updated_id: int | None = None) -> BookRequest:
         checked = check_details(sent)
         problems = list(checked.problems)
-        if checked.isbn_form and self._repository.find_by_isbn(checked.isbn_form) is not None:
+        if checked.isbn_form and self._repository.find_by_isbn(checked.isbn_form) not in (None, updated_id):
             problems.append(ErrorCode.DUPLICATE_ISBN)
         if checked.details is None or problems:
             raise LibraryError(*sorted(problems, key=_field_position))
